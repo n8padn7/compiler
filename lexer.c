@@ -59,8 +59,5 @@ inline Token lexer_next_token(Lexer *lexer) {
             return make_token(TOK_INVALID, c);
     }
 
-
-
-
 }
 
