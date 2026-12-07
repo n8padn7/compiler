@@ -5,5 +5,9 @@ set(CMAKE_C_STANDARD 11)
 
 add_executable(compiler
         main.c
-        lexer.c
-        lexer.h)
+        lexer/lexer.c
+        lexer/lexer.h
+        parser/ast.c
+        parser/ast.h
+        parser/parser.c
+        parser/parser.h)
