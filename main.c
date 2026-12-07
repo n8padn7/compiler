@@ -1,5 +1,5 @@
 #include "stdio.h"
-#include "lexer.h"
+#include "lexer/lexer.h"
 
 static const char *token_type_name(Tokentype type) {
     switch (type) {

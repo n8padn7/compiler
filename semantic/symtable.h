@@ -28,5 +28,5 @@ symbol_t* symtableFind(const symTable_t *tab, const char *name);
 // Frees the symbol table and all stored symbol names
 void symtableFree(symTable_t *tab);
 
-#endif // SYMTABLE_H_INCLUDED
-#endif //COMPILER_SYMTABLE_H
+#endif
+

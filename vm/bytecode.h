@@ -1,7 +1,5 @@
 #ifndef COMPILER_BYTECODE_H
 #define COMPILER_BYTECODE_H
-#ifndef BYTECODE_H
-#define BYTECODE_H
 
 #include <stdio.h>
 
@@ -124,5 +122,5 @@ Bytecode *bytecode_load_from_file(const char *filename);
 #define bytecodeSaveToFile    bytecode_save_to_file
 #define bytecodeLoadFromFile  bytecode_load_from_file
 
-#endif // BYTECODE_H
-#endif //COMPILER_BYTECODE_H
+#endif
+

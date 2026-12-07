@@ -1,5 +1,5 @@
 #include <stdlib.h>
-#include "codegen.h"
+#include "semantic/codegen.h"
 #include "lexer/error.h"
 #include "vm/bytecode.h"
 #include "parser/ast.h"
@@ -33,7 +33,7 @@ static void genLiteral(ASTNode *node, Bytecode *bc) {
     }
 }
 
-static OpCode mapBinaryOp(BinOpKind op, int line) {
+static OpCode mapBinaryOp(BinOp op, int line) {
     switch (op) {
         case BIN_ADD:     return OP_ADD;
         case BIN_SUB:     return OP_SUB;
@@ -134,7 +134,7 @@ static void genWhileStmt(ASTNode *node, symTable_t *tab, Bytecode *bc) {
         .stopCount = 0
     };
 
-    genStmt(node->as.while_stmt.body, tab, bc, ¤tLoop);
+    genStmt(node->as.while_stmt.body, tab, bc, *tLoop);
     bytecode_emit_int(bc, OP_JMP, loopStart, node->line);
 
     int loopEnd = bytecode_next(bc);
