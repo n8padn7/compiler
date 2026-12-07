@@ -1,12 +1,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include "token.h"
 #include "lexer.h"
 #include "error.h"
 
-#include <ctype.h>
-// Pomocna funkce, ktera prevede cislo enumu na citelny nazev tokenu
+typedef struct {
+    const char *input;
+    int pos;
+    int line;
+    tokenList_t *tokens;
+} lexer_ctx_t;
+
 const char* tokenTypeToString(tokenType_t type) {
     static const char* names[] = {
         "TOK_TYPE_INT",
@@ -75,15 +81,12 @@ const char* tokenTypeToString(tokenType_t type) {
     return "INVALID_TOKEN";
 }
 
-//Pridani tokenu
 void addToken(tokenList_t *list, tokenType_t type, char *lexeme, int int_val, double float_val, int line) {
-    // Zdvojnasobeni pole pokud ho zaplnime
     if (list->count >= list->capacity) {
         list->capacity *= 2;
         list->tokens = realloc(list->tokens, list->capacity * sizeof(token_t));
     }
 
-    //zapsani noveho tokenu na konec radku
     list->tokens[list->count].type = type;
     list->tokens[list->count].lexeme = lexeme;
     list->tokens[list->count].int_val = int_val;
@@ -93,341 +96,299 @@ void addToken(tokenList_t *list, tokenType_t type, char *lexeme, int int_val, do
     list->count++;
 }
 
-//Projde vlozeny text a ztokenizuje ho
-tokenList_t* lexerTokenize(const char* input) {
+static void emitToken(lexer_ctx_t *ctx, tokenType_t type, char *lexeme, int int_val, double float_val) {
+    addToken(ctx->tokens, type, lexeme, int_val, float_val, ctx->line);
+}
 
+static char* copySlice(const char *src, int start, int end) {
+    int len = end - start;
+    char *out = malloc((size_t)len + 1);
+    memcpy(out, src + start, (size_t)len);
+    out[len] = '\0';
+    return out;
+}
+
+static void scanNumber(lexer_ctx_t *ctx) {
+    int start = ctx->pos;
+    while (isdigit((unsigned char)ctx->input[ctx->pos])) {
+        ctx->pos++;
+    }
+
+    // Require a digit after '.' so trailing dots aren't swallowed as floats
+    if (ctx->input[ctx->pos] == '.' && isdigit((unsigned char)ctx->input[ctx->pos + 1])) {
+        ctx->pos++;
+        while (isdigit((unsigned char)ctx->input[ctx->pos])) {
+            ctx->pos++;
+        }
+        double val = strtod(&ctx->input[start], NULL);
+        emitToken(ctx, TOK_TYPE_FLOAT_LIT, NULL, 0, val);
+    } else {
+        int val = (int)strtol(&ctx->input[start], NULL, 10);
+        emitToken(ctx, TOK_TYPE_INT_LIT, NULL, val, 0.0);
+    }
+}
+
+static void scanCharLiteral(lexer_ctx_t *ctx) {
+    ctx->pos++; // skip opening quote
+    if (ctx->input[ctx->pos] != '\'' && ctx->input[ctx->pos] != '\0' && ctx->input[ctx->pos] != '\n') {
+        char c = ctx->input[ctx->pos];
+        ctx->pos++;
+        if (ctx->input[ctx->pos] == '\'') {
+            ctx->pos++;
+            emitToken(ctx, TOK_TYPE_CHAR_LIT, NULL, (int)c, 0.0);
+            return;
+        }
+    }
+    emitToken(ctx, TOK_TYPE_UNKNOWN, NULL, 0, 0.0);
+}
+
+static void scanStringLiteral(lexer_ctx_t *ctx) {
+    ctx->pos++; // skip opening quote
+    int start = ctx->pos;
+
+    while (ctx->input[ctx->pos] != '"' && ctx->input[ctx->pos] != '\0' && ctx->input[ctx->pos] != '\n') {
+        ctx->pos++;
+    }
+
+    if (ctx->input[ctx->pos] == '"') {
+        char *str = copySlice(ctx->input, start, ctx->pos);
+        ctx->pos++;
+        emitToken(ctx, TOK_TYPE_STRING_LIT, str, 0, 0.0);
+    } else {
+        emitToken(ctx, TOK_TYPE_UNKNOWN, NULL, 0, 0.0);
+        errorReport(ERR_LEXICAL, ctx->line, "Chyba v textu");
+    }
+}
+
+static tokenType_t matchKeyword(const char *word) {
+    if (strcmp(word, "int") == 0) return TOK_TYPE_INT;
+    if (strcmp(word, "uint") == 0) return TOK_TYPE_UINT;
+    if (strcmp(word, "int_8") == 0) return TOK_TYPE_INT_8;
+    if (strcmp(word, "int_16") == 0) return TOK_TYPE_INT_16;
+    if (strcmp(word, "int_32") == 0) return TOK_TYPE_INT_32;
+    if (strcmp(word, "float") == 0) return TOK_TYPE_FLOAT;
+    if (strcmp(word, "char") == 0) return TOK_TYPE_CHAR;
+    if (strcmp(word, "bool") == 0) return TOK_TYPE_BOOL;
+    if (strcmp(word, "if") == 0) return TOK_TYPE_IF;
+    if (strcmp(word, "else") == 0) return TOK_TYPE_ELSE;
+    if (strcmp(word, "while") == 0) return TOK_TYPE_WHILE;
+    if (strcmp(word, "skip") == 0) return TOK_TYPE_SKIP;
+    if (strcmp(word, "stop") == 0) return TOK_TYPE_STOP;
+    if (strcmp(word, "return") == 0) return TOK_TYPE_RETURN;
+    if (strcmp(word, "print") == 0) return TOK_TYPE_PRINT;
+    if (strcmp(word, "true") == 0) return TOK_TYPE_TRUE;
+    if (strcmp(word, "false") == 0) return TOK_TYPE_FALSE;
+    return TOK_TYPE_IDENTIFIER;
+}
+
+static void scanWord(lexer_ctx_t *ctx) {
+    int start = ctx->pos;
+    while (isalnum((unsigned char)ctx->input[ctx->pos]) || ctx->input[ctx->pos] == '_') {
+        ctx->pos++;
+    }
+
+    char *word = copySlice(ctx->input, start, ctx->pos);
+
+    // Handle char[] as a single type token
+    if (strcmp(word, "char") == 0 && ctx->input[ctx->pos] == '[' && ctx->input[ctx->pos + 1] == ']') {
+        ctx->pos += 2;
+        free(word);
+        emitToken(ctx, TOK_TYPE_CHAR_ARRAY, NULL, 0, 0.0);
+        return;
+    }
+
+    tokenType_t type = matchKeyword(word);
+    if (type == TOK_TYPE_IDENTIFIER) {
+        emitToken(ctx, TOK_TYPE_IDENTIFIER, word, 0, 0.0);
+    } else {
+        int bool_val = (type == TOK_TYPE_TRUE) ? 1 : 0;
+        free(word);
+        emitToken(ctx, type, NULL, bool_val, 0.0);
+    }
+}
+
+static int scanOperatorOrDelimiter(lexer_ctx_t *ctx) {
+    char c = ctx->input[ctx->pos];
+    char next = ctx->input[ctx->pos + 1];
+
+    if (c == '/') {
+        if (next == '/') {
+            ctx->pos += 2;
+            while (ctx->input[ctx->pos] != '\n' && ctx->input[ctx->pos] != '\0') {
+                ctx->pos++;
+            }
+        } else {
+            emitToken(ctx, TOK_TYPE_DIVIDE, NULL, 0, 0.0);
+            ctx->pos++;
+        }
+        return 1;
+    }
+
+    if (c == '-') {
+        if (next == '>') {
+            emitToken(ctx, TOK_TYPE_ARROW, NULL, 0, 0.0);
+            ctx->pos += 2;
+        } else {
+            emitToken(ctx, TOK_TYPE_MINUS, NULL, 0, 0.0);
+            ctx->pos++;
+        }
+        return 1;
+    }
+
+    if (c == '>') {
+        if (next == '=') {
+            emitToken(ctx, TOK_TYPE_GTE, NULL, 0, 0.0);
+            ctx->pos += 2;
+        } else {
+            emitToken(ctx, TOK_TYPE_GT, NULL, 0, 0.0);
+            ctx->pos++;
+        }
+        return 1;
+    }
+
+    if (c == '<') {
+        if (next == '=') {
+            emitToken(ctx, TOK_TYPE_LTE, NULL, 0, 0.0);
+            ctx->pos += 2;
+        } else {
+            emitToken(ctx, TOK_TYPE_LT, NULL, 0, 0.0);
+            ctx->pos++;
+        }
+        return 1;
+    }
+
+    if (c == '=') {
+        if (next == '=') {
+            emitToken(ctx, TOK_TYPE_EQ, NULL, 0, 0.0);
+            ctx->pos += 2;
+        } else {
+            emitToken(ctx, TOK_TYPE_UNKNOWN, NULL, 0, 0.0);
+            errorReport(ERR_LEXICAL, ctx->line, "Samostatne '=' v jazyku neexistuje. Meli jste na mysli '->'?");
+            ctx->pos++;
+        }
+        return 1;
+    }
+
+    if (c == '!') {
+        if (next == '=') {
+            emitToken(ctx, TOK_TYPE_NEQ, NULL, 0, 0.0);
+            ctx->pos += 2;
+        } else {
+            emitToken(ctx, TOK_TYPE_NOT, NULL, 0, 0.0);
+            ctx->pos++;
+        }
+        return 1;
+    }
+
+    if (c == '&') {
+        if (next == '&') {
+            emitToken(ctx, TOK_TYPE_AND, NULL, 0, 0.0);
+            ctx->pos += 2;
+        } else {
+            emitToken(ctx, TOK_TYPE_BIT_AND, NULL, 0, 0.0);
+            ctx->pos++;
+        }
+        return 1;
+    }
+
+    if (c == '|') {
+        if (next == '|') {
+            emitToken(ctx, TOK_TYPE_OR, NULL, 0, 0.0);
+            ctx->pos += 2;
+        } else {
+            emitToken(ctx, TOK_TYPE_BIT_OR, NULL, 0, 0.0);
+            ctx->pos++;
+        }
+        return 1;
+    }
+
+    tokenType_t single = TOK_TYPE_UNKNOWN;
+    switch (c) {
+        case '+': single = TOK_TYPE_PLUS; break;
+        case '*': single = TOK_TYPE_MULTIPLY; break;
+        case '%': single = TOK_TYPE_MODULO; break;
+        case ';': single = TOK_TYPE_SEMICOLON; break;
+        case ',': single = TOK_TYPE_COMMA; break;
+        case ')': single = TOK_TYPE_RPAREN; break;
+        case '(': single = TOK_TYPE_LPAREN; break;
+        case '{': single = TOK_TYPE_LBRACE; break;
+        case '}': single = TOK_TYPE_RBRACE; break;
+        case '[': single = TOK_TYPE_LBRACKET; break;
+        case ']': single = TOK_TYPE_RBRACKET; break;
+        case ':': single = TOK_TYPE_COLON; break;
+        default: return 0;
+    }
+
+    emitToken(ctx, single, NULL, 0, 0.0);
+    ctx->pos++;
+    return 1;
+}
+
+static void scanNextToken(lexer_ctx_t *ctx) {
+    char c = ctx->input[ctx->pos];
+
+    if (c == '\n') {
+        ctx->line++;
+        ctx->pos++;
+        return;
+    }
+
+    if (isspace((unsigned char)c)) {
+        ctx->pos++;
+        return;
+    }
+
+    if (isdigit((unsigned char)c)) {
+        scanNumber(ctx);
+        return;
+    }
+
+    if (c == '\'') {
+        scanCharLiteral(ctx);
+        return;
+    }
+
+    if (c == '"') {
+        scanStringLiteral(ctx);
+        return;
+    }
+
+    if (isalpha((unsigned char)c) || c == '_') {
+        scanWord(ctx);
+        return;
+    }
+
+    if (scanOperatorOrDelimiter(ctx)) {
+        return;
+    }
+
+    errorLexicalChar(ctx->line, c);
+    emitToken(ctx, TOK_TYPE_UNKNOWN, NULL, 0, 0.0);
+    errorReport(ERR_LEXICAL, ctx->line, "Chyba v kodu. Neidentifikovatelny znak");
+    ctx->pos++;
+}
+
+tokenList_t* lexerTokenize(const char* input) {
     tokenList_t *list = malloc(sizeof(tokenList_t));
     list->count = 0;
     list->capacity = 32;
-    list->tokens = malloc(list->capacity * sizeof(token_t));
+    list->tokens = malloc((size_t)list->capacity * sizeof(token_t));
 
-    int i = 0;
-    int line = 1;
+    lexer_ctx_t ctx = {
+        .input = input,
+        .pos = 0,
+        .line = 1,
+        .tokens = list
+    };
 
-    while (input[i] != '\0') {
-        if (input[i] == '\n') { //Konec řákdu
-            line++;
-            i++;
-            continue;
-        }
-        if (isspace((unsigned char)input[i])) { //je-li mezera posun index
-            i++;
-            continue;
-        }
-
-        if (input[i] == '/') { //je-li / zkontroluj zdali se nejedna o komentar
-            if (input[i + 1] == '/') {
-                i+=2;
-                while (input[i] != '\n' && input[i] != '\0') {
-                    i++;
-                }
-                continue;
-            }else {
-                addToken(list, TOK_TYPE_DIVIDE,NULL,0,0.0,line);
-                i++;
-                continue;
-            }
-        }
-
-        if (input[i] == '-') {
-            if (input[i + 1] == '>') {
-                addToken(list, TOK_TYPE_ARROW, NULL, 0, 0.0, line);
-                i += 2;
-            } else {
-                addToken(list, TOK_TYPE_MINUS, NULL, 0, 0.0, line);
-                i++;
-            }
-            continue;
-        }
-
-
-
-        if (input[i] == '>') {
-            if (input[i + 1] == '=') {
-                addToken(list, TOK_TYPE_GTE, NULL, 0, 0.0, line);
-                i+=2;
-                continue;
-            }else {
-                addToken(list,TOK_TYPE_GT , NULL, 0, 0.0, line);
-                i++;
-                continue;
-            }
-        }
-
-        if (input[i] == '<') {
-            if (input[i + 1] == '=') {
-                addToken(list, TOK_TYPE_LTE, NULL, 0, 0.0, line);
-                i+=2;
-                continue;
-            }else {
-                addToken(list,TOK_TYPE_LT , NULL, 0, 0.0, line);
-                i++;
-                continue;
-            }
-        }
-
-        if (input[i] == '+') {
-            addToken(list,TOK_TYPE_PLUS , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == '*') {
-            addToken(list,TOK_TYPE_MULTIPLY , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == '%') {
-            addToken(list,TOK_TYPE_MODULO , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == '=') {
-            if (input[i + 1] == '=') {
-                addToken(list, TOK_TYPE_EQ , NULL, 0, 0.0, line);
-                i+=2;
-                continue;
-            }
-            addToken(list,TOK_TYPE_UNKNOWN , NULL, 0, 0.0, line);
-            errorReport(ERR_LEXICAL, line, "Samostatne '=' v jazyku neexistuje. Meli jste na mysli '->'?");
-            i++;
-            continue;
-        }
-
-        if (input[i] == '!') {
-            if (input[i + 1] == '=') {
-                addToken(list, TOK_TYPE_NEQ , NULL, 0, 0.0, line);
-                i+=2;
-                continue;
-            }
-            addToken(list,TOK_TYPE_NOT , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == '&') {
-            if (input[i + 1] == '&') {
-                addToken(list, TOK_TYPE_AND , NULL, 0, 0.0, line);
-                i+=2;
-                continue;
-            }
-            addToken(list,TOK_TYPE_BIT_AND , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == '|') {
-            if (input[i + 1] == '|') {
-                addToken(list, TOK_TYPE_OR , NULL, 0, 0.0, line);
-                i+=2;
-                continue;
-            }
-            addToken(list,TOK_TYPE_BIT_OR , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == ';') {
-            addToken(list,TOK_TYPE_SEMICOLON , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == ',') {
-            addToken(list,TOK_TYPE_COMMA , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == ')') {
-            addToken(list,TOK_TYPE_RPAREN , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == '(') {
-            addToken(list,TOK_TYPE_LPAREN , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == '{') {
-            addToken(list,TOK_TYPE_LBRACE , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == '}') {
-            addToken(list,TOK_TYPE_RBRACE , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == '[') {
-            addToken(list,TOK_TYPE_LBRACKET , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == ']') {
-            addToken(list,TOK_TYPE_RBRACKET , NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (input[i] == ':') {
-            addToken(list, TOK_TYPE_COLON, NULL, 0, 0.0, line);
-            i++;
-            continue;
-        }
-
-        if (isdigit((unsigned char)input[i])) {
-            int start = i;
-            while (isdigit((unsigned char)input[i])) {
-                i++;
-            }
-
-            if (input[i] == '.' && isdigit((unsigned char)input[i + 1])) {
-                i++;
-                while (isdigit((unsigned char)input[i])) {
-                    i++;
-                }
-                double val = strtod(&input[start], NULL);
-                addToken(list, TOK_TYPE_FLOAT_LIT, NULL, 0, val, line);
-            } else {
-                int val = (int)strtol(&input[start], NULL, 10);
-                addToken(list, TOK_TYPE_INT_LIT, NULL, val, 0.0, line);
-            }
-            continue;
-        }
-
-        if (input[i] == '\'') {
-            i++;
-            if (input[i] != '\'' && input[i] != '\0' && input[i] != '\n') {
-                char c = input[i];
-                i++;
-                if (input[i] == '\'') {
-                    i++;
-                    addToken(list, TOK_TYPE_CHAR_LIT, NULL, (int)c, 0.0, line);
-                    continue;
-                }
-            }
-            addToken(list, TOK_TYPE_UNKNOWN, NULL, 0, 0.0, line);
-            continue;
-        }
-
-        if (input[i] == '"') {
-            i++;
-            int start = i;
-
-            while (input[i] != '"' && input[i] != '\0' && input[i] != '\n') {
-                i++;
-            }
-
-            if (input[i] == '"') {
-                int len = i - start;
-                char *str = malloc(len + 1);
-                strncpy(str, &input[start], len);
-                str[len] = '\0';
-
-                i++;
-                addToken(list, TOK_TYPE_STRING_LIT, str, 0, 0.0, line);
-            } else {
-                addToken(list, TOK_TYPE_UNKNOWN, NULL, 0, 0.0, line);
-                errorReport(ERR_LEXICAL, line, "Chyba v textu");
-            }
-            continue;
-        }
-
-        if (isalpha((unsigned char)input[i]) || input[i] == '_') {
-            int start = i;
-            while (isalnum((unsigned char)input[i]) || input[i] == '_') {
-                i++;
-            }
-
-            int len = i - start;
-            char *word = malloc(len + 1);
-            strncpy(word, &input[start], len);
-            word[len] = '\0';
-
-            if (strcmp(word, "char") == 0 && input[i] == '[' && input[i + 1] == ']') {
-                i += 2;
-                free(word);
-                addToken(list, TOK_TYPE_CHAR_ARRAY, NULL, 0, 0.0, line);
-                continue;
-            }
-
-            // Porovnani se vsemi klicovymi slovy a datovymi typy
-            if (strcmp(word, "int") == 0) {
-                addToken(list, TOK_TYPE_INT, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "uint") == 0) {
-                addToken(list, TOK_TYPE_UINT, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "int_8") == 0) {
-                addToken(list, TOK_TYPE_INT_8, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "int_16") == 0) {
-                addToken(list, TOK_TYPE_INT_16, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "int_32") == 0) {
-                addToken(list, TOK_TYPE_INT_32, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "float") == 0) {
-                addToken(list, TOK_TYPE_FLOAT, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "char") == 0) {
-                addToken(list, TOK_TYPE_CHAR, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "bool") == 0) {
-                addToken(list, TOK_TYPE_BOOL, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "if") == 0) {
-                addToken(list, TOK_TYPE_IF, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "else") == 0) {
-                addToken(list, TOK_TYPE_ELSE, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "while") == 0) {
-                addToken(list, TOK_TYPE_WHILE, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "skip") == 0) {
-                addToken(list, TOK_TYPE_SKIP, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "stop") == 0) {
-                addToken(list, TOK_TYPE_STOP, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "return") == 0) {
-                addToken(list, TOK_TYPE_RETURN, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "print") == 0) {
-                addToken(list, TOK_TYPE_PRINT, NULL, 0, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "true") == 0) {
-                addToken(list, TOK_TYPE_TRUE, NULL, 1, 0.0, line);
-                free(word);
-            } else if (strcmp(word, "false") == 0) {
-                addToken(list, TOK_TYPE_FALSE, NULL, 0, 0.0, line);
-                free(word);
-            } else {
-                addToken(list, TOK_TYPE_IDENTIFIER, word, 0, 0.0, line);
-            }
-            continue;
-        }
-
-        errorLexicalChar(line, input[i]);
-        addToken(list,TOK_TYPE_UNKNOWN , NULL, 0, 0.0, line);
-        errorReport(ERR_LEXICAL, line, "Chyba v kodu. Neidentifikovatelny znak");
-        i++;
+    while (ctx.input[ctx.pos] != '\0') {
+        scanNextToken(&ctx);
     }
-    addToken(list, TOK_TYPE_EOF, NULL, 0, 0.0, line);
+
+    emitToken(&ctx, TOK_TYPE_EOF, NULL, 0, 0.0);
     return list;
 }
 
-
-//Pomocna funkce pro vypsani tokenu
 void lexerPrintTokenList(tokenList_t* list) {
     printf("\n=== VYPIS TOKENU (celkem: %d) ===\n", list->count);
     for (int i = 0; i < list->count; i++) {
@@ -441,7 +402,7 @@ void lexerPrintTokenList(tokenList_t* list) {
         if (t.type == TOK_TYPE_INT_LIT || t.type == TOK_TYPE_CHAR_LIT ||
             t.type == TOK_TYPE_TRUE || t.type == TOK_TYPE_FALSE) {
             printf(" | Int: %d", t.int_val);
-            }
+        }
         if (t.type == TOK_TYPE_FLOAT_LIT) {
             printf(" | Float: %.4f", t.float_val);
         }
@@ -450,7 +411,6 @@ void lexerPrintTokenList(tokenList_t* list) {
     printf("=================================\n");
 }
 
-//Uvolneni pameti
 void lexerFree(tokenList_t* list) {
     if (list == NULL) return;
     for (int i = 0; i < list->count; i++) {
@@ -462,7 +422,6 @@ void lexerFree(tokenList_t* list) {
     free(list);
 }
 
-//Ulozeni tokenu do souboru
 int lexerSaveTokensToFile(const tokenList_t *list, const char *filename) {
     if (list == NULL || filename == NULL) return 0;
 
@@ -472,15 +431,13 @@ int lexerSaveTokensToFile(const tokenList_t *list, const char *filename) {
         return 0;
     }
 
-    // 1. radek: celkovy pocet tokenu
     fprintf(f, "%d\n", list->count);
 
-    // Dalsi radky: jednotlive tokeny
     for (int i = 0; i < list->count; i++) {
         token_t t = list->tokens[i];
         const char *lex = (t.lexeme != NULL) ? t.lexeme : "-";
 
-        // Format: type_id type_name line int_val float_val lexeme
+        // Keep fixed space-delimited columns so lexerLoadTokensFromFile can parse them back
         fprintf(f, "%d %s %d %d %.6f %s\n",
                 (int)t.type,
                 tokenTypeToString(t.type),
@@ -494,7 +451,6 @@ int lexerSaveTokensToFile(const tokenList_t *list, const char *filename) {
     return 1;
 }
 
-//Jednoduche nacteni souboru tokens.txt zpet do struktury tokenList_t
 tokenList_t* lexerLoadTokensFromFile(const char *filename) {
     FILE *f = fopen(filename, "r");
     if (f == NULL) {
@@ -511,7 +467,7 @@ tokenList_t* lexerLoadTokensFromFile(const char *filename) {
     tokenList_t *list = malloc(sizeof(tokenList_t));
     list->count = 0;
     list->capacity = count;
-    list->tokens = malloc(list->capacity * sizeof(token_t));
+    list->tokens = malloc((size_t)list->capacity * sizeof(token_t));
 
     for (int i = 0; i < count; i++) {
         int type_num, line, int_val;
@@ -519,7 +475,6 @@ tokenList_t* lexerLoadTokensFromFile(const char *filename) {
         char type_name_buf[64];
         char lex_buf[1024];
 
-        // Precteme prvnich 5 polozek a zbytek radku (az do '\n') precteme jako lexeme
         if (fscanf(f, "%d %63s %d %d %lf %1023[^\n]\n",
                    &type_num, type_name_buf, &line, &int_val, &float_val, lex_buf) == 6) {
 
