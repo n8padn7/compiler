@@ -10,4 +10,19 @@ add_executable(compiler
         parser/ast.c
         parser/ast.h
         parser/parser.c
-        parser/parser.h)
+        parser/parser.h
+        semantic/codegen.c
+        semantic/codegen.h
+        semantic/semantic.c
+        semantic/semantic.h
+        vm/bytecode.c
+        vm/bytecode.h
+        vm/vm.c
+        vm/vm.h
+        semantic/symtable.c
+        semantic/symtable.h
+        lexer/token.h
+        lexer/error.c
+        lexer/error.h
+)
+target_include_directories(compiler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
