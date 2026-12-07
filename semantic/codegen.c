@@ -134,7 +134,7 @@ static void genWhileStmt(ASTNode *node, symTable_t *tab, Bytecode *bc) {
         .stopCount = 0
     };
 
-    genStmt(node->as.while_stmt.body, tab, bc, *tLoop);
+    genStmt(node->as.while_stmt.body, tab, bc, &currentLoop);
     bytecode_emit_int(bc, OP_JMP, loopStart, node->line);
 
     int loopEnd = bytecode_next(bc);

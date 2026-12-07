@@ -323,11 +323,205 @@ static int token_to_datatype(tokenType_t t, DataType *out)
 }
 
 // Syntax: (type)name -> expr;
+// Syntax: (type)name -> expr;
 static ASTNode *parse_var_decl(Parser *p)
 {
     int line = peek(p)->line;
     DataType type;
 
-    advance(p);
+    advance(p); // '('
     if (!token_to_datatype(peek(p)->type, &type)) {
-        syntax_error(p, "ocekavan datovy typ (int, uint, int_8/16/32
+        syntax_error(p, "ocekavan datovy typ (int, uint, int_8/16/32, float, char, char[], bool)");
+        return NULL;
+    }
+    advance(p);
+    if (!expect(p, TOK_TYPE_RPAREN, "ocekavana ')' za typem")) return NULL;
+    if (!expect(p, TOK_TYPE_IDENTIFIER, "ocekavan nazev promenne")) return NULL;
+    const token_t *name = previous(p);
+    if (!expect(p, TOK_TYPE_ARROW, "ocekavano '->'")) return NULL;
+
+    ASTNode *init = parse_expression(p);
+    if (!init) return NULL;
+    if (!expect(p, TOK_TYPE_SEMICOLON, "ocekavan ';' za deklaraci")) {
+        ast_free(init);
+        return NULL;
+    }
+    return ast_create_var_decl(type, name->lexeme, init, line);
+}
+
+// Syntax: name -> expr;  or  name(args); (function call statement)
+static ASTNode *parse_assign_or_call(Parser *p)
+{
+    const token_t *name = peek(p);
+
+    if (peek_at(p, 1)->type == TOK_TYPE_LPAREN) {
+        ASTNode *call = parse_expression(p);
+        if (!call) return NULL;
+        if (!expect(p, TOK_TYPE_SEMICOLON, "ocekavan ';' za volanim")) {
+            ast_free(call);
+            return NULL;
+        }
+        return call;
+    }
+
+    advance(p); // identifier
+    if (!expect(p, TOK_TYPE_ARROW, "ocekavano '->' (prirazeni)")) return NULL;
+    ASTNode *value = parse_expression(p);
+    if (!value) return NULL;
+    if (!expect(p, TOK_TYPE_SEMICOLON, "ocekavan ';' za prirazenim")) {
+        ast_free(value);
+        return NULL;
+    }
+    return ast_create_assign(name->lexeme, value, name->line);
+}
+
+// Syntax: if : expr : { ... } [else { ... }]
+static ASTNode *parse_if(Parser *p)
+{
+    int line = advance(p)->line; // 'if'
+    if (!expect(p, TOK_TYPE_COLON, "ocekavana ':' za 'if'")) return NULL;
+    ASTNode *cond = parse_expression(p);
+    if (!cond) return NULL;
+    if (!expect(p, TOK_TYPE_COLON, "ocekavana ':' za podminkou")) {
+        ast_free(cond);
+        return NULL;
+    }
+
+    ASTNode *then_b = parse_block(p);
+    if (!then_b) {
+        ast_free(cond);
+        return NULL;
+    }
+
+    ASTNode *else_b = NULL;
+    if (match(p, TOK_TYPE_ELSE)) {
+        else_b = parse_block(p);
+        if (!else_b) {
+            ast_free(cond);
+            ast_free(then_b);
+            return NULL;
+        }
+    }
+    return ast_create_if(cond, then_b, else_b, line);
+}
+
+// Syntax: while : expr : { ... }
+static ASTNode *parse_while(Parser *p)
+{
+    int line = advance(p)->line; // 'while'
+    if (!expect(p, TOK_TYPE_COLON, "ocekavana ':' za 'while'")) return NULL;
+    ASTNode *cond = parse_expression(p);
+    if (!cond) return NULL;
+    if (!expect(p, TOK_TYPE_COLON, "ocekavana ':' za podminkou")) {
+        ast_free(cond);
+        return NULL;
+    }
+
+    ASTNode *body = parse_block(p);
+    if (!body) {
+        ast_free(cond);
+        return NULL;
+    }
+    return ast_create_while(cond, body, line);
+}
+
+// Syntax: print(expr);
+static ASTNode *parse_print(Parser *p)
+{
+    int line = advance(p)->line; // 'print'
+    if (!expect(p, TOK_TYPE_LPAREN, "ocekavana '(' za 'print'")) return NULL;
+    ASTNode *e = parse_expression(p);
+    if (!e) return NULL;
+    if (!expect(p, TOK_TYPE_RPAREN, "ocekavana ')'")) {
+        ast_free(e);
+        return NULL;
+    }
+    if (!expect(p, TOK_TYPE_SEMICOLON, "ocekavan ';' za 'print'")) {
+        ast_free(e);
+        return NULL;
+    }
+    return ast_create_print(e, line);
+}
+
+// Syntax: return [expr];
+static ASTNode *parse_return(Parser *p)
+{
+    int line = advance(p)->line; // 'return'
+    ASTNode *e = NULL;
+    if (!check(p, TOK_TYPE_SEMICOLON)) {
+        e = parse_expression(p);
+        if (!e) return NULL;
+    }
+    if (!expect(p, TOK_TYPE_SEMICOLON, "ocekavan ';' za 'return'")) {
+        ast_free(e);
+        return NULL;
+    }
+    return ast_create_return(e, line);
+}
+
+// Syntax: skip;  /  stop;
+static ASTNode *parse_skip_stop(Parser *p)
+{
+    const token_t *kw = advance(p);
+    if (!expect(p, TOK_TYPE_SEMICOLON, "ocekavan ';'")) return NULL;
+    return kw->type == TOK_TYPE_SKIP ? ast_create_skip(kw->line) : ast_create_stop(kw->line);
+}
+
+// Syntax: { stmt* }
+static ASTNode *parse_block(Parser *p)
+{
+    int line = peek(p)->line;
+    if (!expect(p, TOK_TYPE_LBRACE, "ocekavana '{'")) return NULL;
+
+    ASTNode *head = NULL, *tail = NULL;
+    while (!check(p, TOK_TYPE_RBRACE) && !at_end(p)) {
+        ASTNode *s = parse_statement(p);
+        if (p->panic) synchronize(p);
+        list_append(&head, &tail, s);
+    }
+    expect(p, TOK_TYPE_RBRACE, "chybi uzaviraci '}'");
+    return ast_create_block(head, line); // strom se pri chybe uvolni v parser_parse
+}
+
+static ASTNode *parse_statement(Parser *p)
+{
+    switch (peek(p)->type) {
+        case TOK_TYPE_LPAREN:     return parse_var_decl(p);
+        case TOK_TYPE_IDENTIFIER: return parse_assign_or_call(p);
+        case TOK_TYPE_IF:         return parse_if(p);
+        case TOK_TYPE_WHILE:      return parse_while(p);
+        case TOK_TYPE_PRINT:      return parse_print(p);
+        case TOK_TYPE_RETURN:     return parse_return(p);
+        case TOK_TYPE_SKIP:
+        case TOK_TYPE_STOP:       return parse_skip_stop(p);
+        case TOK_TYPE_LBRACE:     return parse_block(p);
+        default:
+            syntax_error(p, "neocekavany token na zacatku prikazu");
+            advance(p); // zarucuje postup pri zotaveni
+            return NULL;
+    }
+}
+
+ASTNode *parser_parse(const tokenList_t *tokens)
+{
+    if (!tokens || !tokens->tokens || tokens->count <= 0) {
+        errorReport(ERR_SYNTAX, 0, "prazdny seznam tokenu");
+        return NULL;
+    }
+
+    Parser p = { tokens, 0, 0, 0 };
+    ASTNode *head = NULL, *tail = NULL;
+
+    while (!at_end(&p)) {
+        ASTNode *s = parse_statement(&p);
+        if (p.panic) synchronize(&p);
+        list_append(&head, &tail, s);
+    }
+
+    ASTNode *root = ast_create_block(head, 1);
+    if (p.had_error) {
+        ast_free(root);
+        return NULL;
+    }
+    return root;
+}
